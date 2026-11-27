@@ -129,6 +129,11 @@ def _msg_to_dict(msg) -> dict:
     to_ = _decode_email_header(msg.get("To") or msg.get("to") or "")
     delivered_to = _decode_email_header(msg.get("Delivered-To") or "")
     original_to = _decode_email_header(msg.get("X-Original-To") or "")
+    forwarded_to = _decode_email_header(msg.get("X-Forwarded-To") or "")
+    forwarded_for = _decode_email_header(msg.get("X-Forwarded-For") or "")
+    envelope_to = _decode_email_header(msg.get("Envelope-To") or "")
+    apparently_to = _decode_email_header(msg.get("Apparently-To") or "")
+    x_rcpt_to = _decode_email_header(msg.get("X-Rcpt-To") or "")
     body_text = _get_msg_text(msg)
     ts = _parse_email_date(msg)
     ts_str = (
@@ -141,6 +146,11 @@ def _msg_to_dict(msg) -> dict:
         "to": to_,
         "deliveredTo": delivered_to,
         "xOriginalTo": original_to,
+        "xForwardedTo": forwarded_to,
+        "xForwardedFor": forwarded_for,
+        "envelopeTo": envelope_to,
+        "apparentlyTo": apparently_to,
+        "xRcptTo": x_rcpt_to,
         "sendEmail": from_,
         "text": body_text,
         "bodyPreview": body_text,
@@ -193,8 +203,8 @@ def _search_messages(mail: imaplib.IMAP4_SSL, after_dt: datetime | None = None) 
     if not ids:
         return []
 
-    # 只取最近 15 封（防止 inbox 太大，也够用）
-    recent_ids = ids[-15:]
+    # 只取最近 20 封，与 QQ 邮箱转发诊断范围一致。
+    recent_ids = ids[-20:]
 
     messages = []
     for mid in recent_ids:
@@ -312,8 +322,13 @@ def fetch_latest_otp(
                 continue
 
             # 必须匹配收件地址（避免捡到其他域名地址的旧验证码）
-            to_field = (item.get("to") or "").lower()
-            if target_lower not in to_field:
+            recipient_fields = " ".join(
+                (item.get(field) or "") for field in (
+                    "to", "deliveredTo", "xOriginalTo", "xForwardedTo",
+                    "xForwardedFor", "envelopeTo", "apparentlyTo", "xRcptTo",
+                )
+            ).lower()
+            if target_lower not in recipient_fields:
                 continue
 
             subject = item.get("subject") or ""
