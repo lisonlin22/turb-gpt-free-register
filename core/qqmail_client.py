@@ -317,28 +317,52 @@ def fetch_latest_otp(
         messages.sort(key=lambda m: m.get("date") or "", reverse=True)
 
         # 查找最新 OpenAI 邮件
+        openai_count = recipient_count = otp_count = stale_count = 0
+        skip_detail = "无匹配主题/发件人"
         for item in messages:
             if not looks_like_openai_email(item):
                 continue
+            openai_count += 1
+            subject = item.get("subject") or ""
+            raw_ts = item.get("date") or item.get("receivedDateTime") or ""
+            logger.info(
+                "[QQMail][1/3 OpenAI邮件匹配] subject=%r from=%r date=%r",
+                subject, item.get("from") or item.get("sendEmail") or "", raw_ts,
+            )
 
             # 必须匹配收件地址（避免捡到其他域名地址的旧验证码）
+            recipient_header_names = (
+                "to", "deliveredTo", "xOriginalTo", "xForwardedTo",
+                "xForwardedFor", "envelopeTo", "apparentlyTo", "xRcptTo",
+            )
+            matched_recipient_headers = [
+                field for field in recipient_header_names
+                if target_lower in (item.get(field) or "").lower()
+            ]
             recipient_fields = " ".join(
-                (item.get(field) or "") for field in (
-                    "to", "deliveredTo", "xOriginalTo", "xForwardedTo",
-                    "xForwardedFor", "envelopeTo", "apparentlyTo", "xRcptTo",
-                )
+                (item.get(field) or "") for field in recipient_header_names
             ).lower()
             if target_lower not in recipient_fields:
+                skip_detail = f"收件人不匹配 subject={subject!r}, date={raw_ts!r}"
                 continue
+            recipient_count += 1
+            logger.info(
+                "[QQMail][2/3 收件人匹配] headers=%s to=%r subject=%r date=%r",
+                ",".join(matched_recipient_headers), item.get("to") or "", subject, raw_ts,
+            )
 
-            subject = item.get("subject") or ""
             otp = extract_otp(item)
             if not otp:
+                skip_detail = f"未提取到验证码 subject={subject!r}, date={raw_ts!r}"
                 continue
+            otp_count += 1
+            logger.info(
+                "[QQMail][3/3 验证码提取成功] subject=%r date=%r（验证码已隐藏）",
+                subject, raw_ts,
+            )
 
             # 解析时间戳
             ts = 0.0
-            raw_ts = item.get("date") or item.get("receivedDateTime") or ""
             if raw_ts:
                 try:
                     ts = (
@@ -349,6 +373,11 @@ def fetch_latest_otp(
                     ts = 0.0
 
             if after_ts and ts < after_ts - 30:
+                stale_count += 1
+                skip_detail = (
+                    f"邮件时间早于 after_ts subject={subject!r}, date={raw_ts!r}, "
+                    f"mail_ts={ts:.0f}, after_ts={after_ts:.0f}"
+                )
                 continue
 
             if ts > best_ts:
@@ -368,6 +397,13 @@ def fetch_latest_otp(
                 settle_until = time.time() + settle
             break  # 只关心最新那一封
 
+        if not best_otp:
+            logger.info(
+                "[QQMail] 本轮匹配诊断：收件箱邮件=%s, OpenAI候选=%s, 收件人匹配=%s, "
+                "提取到验证码=%s, 时间过滤=%s；最后原因：%s",
+                len(messages), openai_count, recipient_count, otp_count, stale_count, skip_detail,
+            )
+
         # settle 判断
         now = time.time()
         if best_otp and settle_until is not None and now >= settle_until:
@@ -384,7 +420,7 @@ def fetch_latest_otp(
             )
         else:
             logger.info(
-                f"[QQMail] 暂未收到 OpenAI 邮件，{interval}s 后重试（剩余 {remaining}s）..."
+                f"[QQMail] 暂未匹配到可用验证码，{interval}s 后重试（剩余 {remaining}s）..."
             )
         _task_sleep(interval)
 
