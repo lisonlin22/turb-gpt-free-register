@@ -15,7 +15,7 @@ import random
 import string
 import time
 from core.task_control import check_stop_requested as _check_task_stop, sleep as _task_sleep
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from email.header import decode_header
 from pathlib import Path
 
@@ -73,6 +73,19 @@ def _parse_email_date(msg) -> float | None:
     except Exception:
         pass
     return None
+
+
+def _format_utc8_date(value: str) -> str:
+    """将邮件时间格式化为东八区，无法解析时保留原值。"""
+    if not value:
+        return "未知"
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S UTC+8")
+    except (TypeError, ValueError):
+        return value
 
 
 def _get_msg_text(msg) -> str:
@@ -325,16 +338,21 @@ def fetch_latest_otp(
             openai_count += 1
             subject = item.get("subject") or ""
             raw_ts = item.get("date") or item.get("receivedDateTime") or ""
-            logger.info(
-                "[QQMail][1/3 OpenAI邮件匹配] subject=%r from=%r date=%r",
-                subject, item.get("from") or item.get("sendEmail") or "", raw_ts,
-            )
-
-            # 必须匹配收件地址（避免捡到其他域名地址的旧验证码）
+            display_date = _format_utc8_date(raw_ts)
             recipient_header_names = (
                 "to", "deliveredTo", "xOriginalTo", "xForwardedTo",
                 "xForwardedFor", "envelopeTo", "apparentlyTo", "xRcptTo",
             )
+            recipient_info = "; ".join(
+                f"{field}={item.get(field)!r}"
+                for field in recipient_header_names if item.get(field)
+            ) or "无收件人头字段"
+            logger.info(
+                "[QQMail][1/3 OpenAI邮件匹配] subject=%r from=%r recipient={%s} date=%s",
+                subject, item.get("from") or item.get("sendEmail") or "", recipient_info, display_date,
+            )
+
+            # 必须匹配收件地址（避免捡到其他域名地址的旧验证码）
             matched_recipient_headers = [
                 field for field in recipient_header_names
                 if target_lower in (item.get(field) or "").lower()
@@ -343,22 +361,22 @@ def fetch_latest_otp(
                 (item.get(field) or "") for field in recipient_header_names
             ).lower()
             if target_lower not in recipient_fields:
-                skip_detail = f"收件人不匹配 subject={subject!r}, date={raw_ts!r}"
+                skip_detail = f"收件人不匹配 subject={subject!r}, date={display_date}"
                 continue
             recipient_count += 1
             logger.info(
-                "[QQMail][2/3 收件人匹配] headers=%s to=%r subject=%r date=%r",
-                ",".join(matched_recipient_headers), item.get("to") or "", subject, raw_ts,
+                "[QQMail][2/3 收件人匹配] headers=%s recipient={%s} subject=%r date=%s",
+                ",".join(matched_recipient_headers), recipient_info, subject, display_date,
             )
 
             otp = extract_otp(item)
             if not otp:
-                skip_detail = f"未提取到验证码 subject={subject!r}, date={raw_ts!r}"
+                skip_detail = f"未提取到验证码 subject={subject!r}, date={display_date}"
                 continue
             otp_count += 1
             logger.info(
-                "[QQMail][3/3 验证码提取成功] subject=%r date=%r（验证码已隐藏）",
-                subject, raw_ts,
+                "[QQMail][3/3 验证码提取成功] recipient={%s} subject=%r date=%s（验证码已隐藏）",
+                recipient_info, subject, display_date,
             )
 
             # 解析时间戳
@@ -375,7 +393,7 @@ def fetch_latest_otp(
             if after_ts and ts < after_ts - 30:
                 stale_count += 1
                 skip_detail = (
-                    f"邮件时间早于 after_ts subject={subject!r}, date={raw_ts!r}, "
+                    f"邮件时间早于 after_ts subject={subject!r}, date={display_date}, "
                     f"mail_ts={ts:.0f}, after_ts={after_ts:.0f}"
                 )
                 continue
