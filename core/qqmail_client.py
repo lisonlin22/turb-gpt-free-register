@@ -278,7 +278,7 @@ def fetch_latest_otp(
     通过 QQ 邮箱 IMAP 轮询取 OTP。
 
     每个轮询周期：
-        1. 连接 QQ 邮箱 IMAP，搜索 after_ts 时间点之后的邮件
+        1. 连接 QQ 邮箱 IMAP，搜索最近邮件
         2. 筛选 TO 收件地址匹配 email 的邮件
         3. 用 otp_utils 识别 OpenAI 验证码邮件并提取 6 位 OTP
         4. settle 机制：抓到首封后再等 OTP_SETTLE_SECONDS 秒，
@@ -286,18 +286,13 @@ def fetch_latest_otp(
 
     Args:
         email: 注册用的域名邮箱地址（同时用于 IMAP TO 收件地址过滤）
-        after_ts: UTC 时间戳，只看比这个时间新的邮件
+        after_ts: 为兼容统一邮箱接口保留；QQMail 不按此时间过滤邮件
         max_wait / poll_interval: 默认走 config 里的值
     """
     _check_task_stop()
-    if not after_ts:
-        after_ts = time.time()
     deadline = time.time() + (max_wait or _email_cfg.OTP_MAX_WAIT)
     interval = poll_interval or _email_cfg.OTP_POLL_INTERVAL
     settle = settle_seconds if settle_seconds is not None else _email_cfg.OTP_SETTLE_SECONDS
-    # 30s 时钟偏差容忍
-    after_dt = datetime.fromtimestamp(after_ts - 30, tz=timezone.utc)
-
     logger.info(
         f"[QQMail] 开始轮询 QQ 邮箱收件箱（域名: {email}），"
         f"最长 {max_wait or _email_cfg.OTP_MAX_WAIT}s, settle={settle}s..."
@@ -315,7 +310,7 @@ def fetch_latest_otp(
         mail = None
         try:
             mail = _connect_imap()
-            messages = _search_messages(mail, after_dt=after_dt)
+            messages = _search_messages(mail)
         except QQMailClientError as exc:
             logger.warning(f"[QQMail] IMAP 连接失败: {exc}")
             messages = []
@@ -330,7 +325,7 @@ def fetch_latest_otp(
         messages.sort(key=lambda m: m.get("date") or "", reverse=True)
 
         # 查找最新 OpenAI 邮件
-        openai_count = recipient_count = otp_count = stale_count = 0
+        openai_count = recipient_count = otp_count = 0
         skip_detail = "无匹配主题/发件人"
         for item in messages:
             if not looks_like_openai_email(item):
@@ -390,15 +385,7 @@ def fetch_latest_otp(
                 except Exception:
                     ts = 0.0
 
-            if after_ts and ts < after_ts - 30:
-                stale_count += 1
-                skip_detail = (
-                    f"邮件时间早于 after_ts subject={subject!r}, date={display_date}, "
-                    f"mail_ts={ts:.0f}, after_ts={after_ts:.0f}"
-                )
-                continue
-
-            if ts > best_ts:
+            if best_otp is None or ts > best_ts:
                 if best_otp:
                     logger.info(
                         f"[QQMail] 发现更晚的 OTP={otp} (ts={raw_ts}), "
@@ -418,8 +405,8 @@ def fetch_latest_otp(
         if not best_otp:
             logger.info(
                 "[QQMail] 本轮匹配诊断：收件箱邮件=%s, OpenAI候选=%s, 收件人匹配=%s, "
-                "提取到验证码=%s, 时间过滤=%s；最后原因：%s",
-                len(messages), openai_count, recipient_count, otp_count, stale_count, skip_detail,
+                "提取到验证码=%s；最后原因：%s",
+                len(messages), openai_count, recipient_count, otp_count, skip_detail,
             )
 
         # settle 判断
