@@ -342,11 +342,6 @@ def fetch_latest_otp(
                 f"{field}={item.get(field)!r}"
                 for field in recipient_header_names if item.get(field)
             ) or "无收件人头字段"
-            logger.info(
-                "[QQMail][1/3 OpenAI邮件匹配] subject=%r from=%r recipient={%s} date=%s",
-                subject, item.get("from") or item.get("sendEmail") or "", recipient_info, display_date,
-            )
-
             # 必须匹配收件地址（避免捡到其他域名地址的旧验证码）
             matched_recipient_headers = [
                 field for field in recipient_header_names
